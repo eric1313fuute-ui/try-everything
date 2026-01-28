@@ -18,15 +18,6 @@
     <!-- Babel for React -->
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 
-    <!-- Firebase SDKs -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, onSnapshot, collection, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-        
-        window.firebaseModules = { initializeApp, getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken, getFirestore, doc, setDoc, onSnapshot, collection, getDoc };
-    </script>
-
     <!-- Import Map -->
     <script type="importmap">
     {
@@ -91,7 +82,7 @@
             ChevronLeft, AlertCircle, CheckSquare, Zap, Target,
             Sunrise, Play, Pause, Minus, Download, Upload, Settings, FileDown, FileUp,
             Shuffle, RefreshCw, List, X, Info, LifeBuoy, Sparkles, Search, Bot, KeyRound,
-            Quote, Cloud, CloudOff, Loader2, Smartphone, UserCircle, Link as LinkIcon
+            Quote
         } from 'lucide-react';
 
         // --- Data Constants ---
@@ -148,14 +139,6 @@
                     <div className={`h-full transition-all duration-500 ease-out ${colorClass}`} style={{ width: `${percentage}%` }} />
                 </div>
             );
-        };
-
-        // --- Firebase Init ---
-        const waitForFirebase = async () => {
-            while (!window.firebaseModules) {
-                await new Promise(resolve => setTimeout(resolve, 50));
-            }
-            return window.firebaseModules;
         };
 
         // --- AI Search Component ---
@@ -338,199 +321,36 @@
             const [showScaleSelector, setShowScaleSelector] = useState(false);
             const [userApiKey, setUserApiKey] = useState("");
             
-            // Cloud Sync States
-            const [user, setUser] = useState(null);
-            const [isSyncing, setIsSyncing] = useState(false);
-            const [db, setDb] = useState(null);
-            const [auth, setAuth] = useState(null);
-            
-            // Custom Sync ID
-            const [customSyncId, setCustomSyncId] = useState("");
-            const [tempSyncId, setTempSyncId] = useState("");
-            
-            const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
-
             const audioCtxRef = useRef(null);
             const nextNoteTimeRef = useRef(0.0);
             const timerIDRef = useRef(null);
             const beatCountRef = useRef(0);
 
-            // --- 1. Firebase Initialization & Auth ---
+            // --- Initialization ---
             useEffect(() => {
-                const initFirebase = async () => {
-                    const fb = await waitForFirebase();
-                    const firebaseConfig = JSON.parse(__firebase_config);
-                    const app = fb.initializeApp(firebaseConfig);
-                    const authInstance = fb.getAuth(app);
-                    const dbInstance = fb.getFirestore(app);
-                    
-                    setAuth(authInstance);
-                    setDb(dbInstance);
-
-                    const initAuth = async () => {
-                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                            await fb.signInWithCustomToken(authInstance, __initial_auth_token);
-                        } else {
-                            await fb.signInAnonymously(authInstance);
-                        }
-                    };
-                    initAuth();
-                    
-                    const unsubscribe = fb.onAuthStateChanged(authInstance, (u) => {
-                        setUser(u);
-                        if (u) {
-                            const savedKey = localStorage.getItem('piano_api_key');
-                            if (savedKey) setUserApiKey(savedKey);
-                            const savedSyncId = localStorage.getItem('piano_sync_id');
-                            if (savedSyncId) {
-                                setCustomSyncId(savedSyncId);
-                                setTempSyncId(savedSyncId);
-                            }
-                        }
-                    });
-                    return () => unsubscribe();
-                };
-                initFirebase();
+                // Load local data
+                const savedSemesters = localStorage.getItem('piano_semesters_ai');
+                if (savedSemesters) setSemesters(JSON.parse(savedSemesters));
+                else {
+                    setSemesters([{
+                        id: Date.now(),
+                        name: '2026 第一學期',
+                        eras: { baroque: [], classical: [], romantic: [], modern: [] }
+                    }]);
+                }
+                const savedLogs = localStorage.getItem('piano_logs_ai');
+                if (savedLogs) setDailyLogs(JSON.parse(savedLogs));
+                
+                const savedKey = localStorage.getItem('piano_api_key');
+                if (savedKey) setUserApiKey(savedKey);
             }, []);
 
-            // --- 2. Data Synchronization (Firestore) ---
-            useEffect(() => {
-                if (!user || !db || !window.firebaseModules) return;
-
-                const { doc, onSnapshot, setDoc } = window.firebaseModules;
-                
-                // Determine Document Reference based on Sync ID
-                let targetDocRef;
-                
-                if (customSyncId) {
-                     // Public shared path for custom sync
-                     // Uses a single document to store everything for simplicity in this mode
-                     targetDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'user_sync_data', customSyncId);
-                } else {
-                     // Private path (default) - Split into collections conceptually, but here we can stick to one doc for consistency or keep previous structure
-                     // To allow seamless switching, let's keep previous structure for Private, but use single doc for Sync
-                     // Actually, for cleaner code, let's handle them slightly differently
-                     // Private: use 'semesters' and 'logs' docs as before
-                     return; 
-                }
-
-                // If using Custom Sync ID, we sync from that single public document
-                const unsubSync = onSnapshot(targetDocRef, (snap) => {
-                    if (snap.exists()) {
-                        const data = snap.data();
-                        if (data.semesters) setSemesters(data.semesters);
-                        if (data.logs) setDailyLogs(data.logs);
-                        if (data.apiKey && !userApiKey) setUserApiKey(data.apiKey);
-                    } else {
-                        // If document doesn't exist but we have local data, upload it to init the sync ID
-                        if (semesters.length > 0 || Object.keys(dailyLogs).length > 0) {
-                            setDoc(targetDocRef, { 
-                                semesters, 
-                                logs: dailyLogs, 
-                                apiKey: userApiKey,
-                                lastUpdated: new Date().toISOString() 
-                            }, { merge: true });
-                        }
-                    }
-                }, (error) => console.error("Custom Sync Error", error));
-
-                return () => unsubSync();
-            }, [user, db, customSyncId]);
-
-            // Separate effect for Default Private Sync (only when NO customSyncId)
-            useEffect(() => {
-                if (!user || !db || !window.firebaseModules || customSyncId) return; // Skip if custom sync active
-
-                const { doc, onSnapshot, setDoc } = window.firebaseModules;
-
-                const semestersRef = doc(db, 'artifacts', appId, 'users', user.uid, 'data', 'semesters');
-                const unsubSemesters = onSnapshot(semestersRef, (snap) => {
-                    if (snap.exists()) {
-                        setSemesters(snap.data().items || []);
-                    } else {
-                        const savedSemesters = localStorage.getItem('piano_semesters_ai');
-                        if (savedSemesters) {
-                            const parsed = JSON.parse(savedSemesters);
-                            setSemesters(parsed);
-                            setDoc(semestersRef, { items: parsed }, { merge: true });
-                        } else {
-                             setSemesters([{
-                                id: Date.now(),
-                                name: '2026 第一學期',
-                                eras: { baroque: [], classical: [], romantic: [], modern: [] }
-                            }]);
-                        }
-                    }
-                });
-
-                const logsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'data', 'logs');
-                const unsubLogs = onSnapshot(logsRef, (snap) => {
-                    if (snap.exists()) {
-                        setDailyLogs(snap.data().items || {});
-                    } else {
-                        const savedLogs = localStorage.getItem('piano_logs_ai');
-                        if (savedLogs) {
-                            const parsed = JSON.parse(savedLogs);
-                            setDailyLogs(parsed);
-                            setDoc(logsRef, { items: parsed }, { merge: true });
-                        }
-                    }
-                });
-                
-                return () => { unsubSemesters(); unsubLogs(); };
-            }, [user, db, customSyncId]);
-
-
-            // --- Cloud Save Helpers ---
-            const saveData = async (newSemesters, newLogs, key) => {
-                if (!user || !db) return;
-                setIsSyncing(true);
-                const { doc, setDoc } = window.firebaseModules;
-                
-                try {
-                    if (customSyncId) {
-                        // Save to Public Sync Doc
-                        const targetRef = doc(db, 'artifacts', appId, 'public', 'data', 'user_sync_data', customSyncId);
-                        await setDoc(targetRef, {
-                            semesters: newSemesters !== undefined ? newSemesters : semesters,
-                            logs: newLogs !== undefined ? newLogs : dailyLogs,
-                            apiKey: key !== undefined ? key : userApiKey,
-                            lastUpdated: new Date().toISOString()
-                        }, { merge: true });
-                    } else {
-                        // Save to Private Docs
-                        if (newSemesters !== undefined) {
-                            await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'data', 'semesters'), { items: newSemesters }, { merge: true });
-                        }
-                        if (newLogs !== undefined) {
-                            await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'data', 'logs'), { items: newLogs }, { merge: true });
-                        }
-                        if (key !== undefined) {
-                            await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'data', 'settings'), { apiKey: key }, { merge: true });
-                        }
-                    }
-                } catch (e) { console.error("Save error", e); }
-                setIsSyncing(false);
-            };
-
-            const handleSaveSyncId = () => {
-                const id = tempSyncId.trim();
-                if (id) {
-                    setCustomSyncId(id);
-                    localStorage.setItem('piano_sync_id', id);
-                    alert(`同步 ID 已設定為：${id}\n現在您可以在其他裝置輸入此 ID 來同步資料了！`);
-                    // Trigger initial save to ensure data exists there
-                    saveData(semesters, dailyLogs, userApiKey);
-                } else {
-                    setCustomSyncId("");
-                    localStorage.removeItem('piano_sync_id');
-                    alert("已切換回自動匿名帳號模式。");
-                }
-            };
+            // --- Persistence ---
+            useEffect(() => { if (semesters.length > 0) localStorage.setItem('piano_semesters_ai', JSON.stringify(semesters)); }, [semesters]);
+            useEffect(() => { if (Object.keys(dailyLogs).length > 0) localStorage.setItem('piano_logs_ai', JSON.stringify(dailyLogs)); }, [dailyLogs]);
 
             // Set current scale based on date (derived state)
             useEffect(() => {
-                if (!dailyLogs) return;
                 const today = getLocalDateString(new Date());
                 const dailyDefault = getScalesForDate(new Date());
                 const logForToday = dailyLogs[today];
@@ -548,33 +368,28 @@
 
             const handleSaveApiKey = (key) => {
                 setUserApiKey(key);
-                localStorage.setItem('piano_api_key', key); 
-                saveData(undefined, undefined, key);
-                alert("API Key 已儲存並同步至雲端！");
+                localStorage.setItem('piano_api_key', key);
+                alert("API Key 已儲存！");
             };
 
             // Handlers
             const handleAddSemester = () => {
                 if (!newSemesterName.trim()) return;
                 const newSem = { id: Date.now(), name: newSemesterName, eras: { baroque: [], classical: [], romantic: [], modern: [] } };
-                const updated = [newSem, ...semesters];
-                setSemesters(updated);
-                saveData(updated, undefined, undefined);
+                setSemesters([newSem, ...semesters]);
                 setNewSemesterName("");
                 setIsSemesterModalOpen(false);
             };
 
             const handleDeleteSemester = (id) => {
                 if (confirm('確定要刪除這個學期及其所有曲目嗎？')) {
-                    const updated = semesters.filter(s => s.id !== id);
-                    setSemesters(updated);
-                    saveData(updated, undefined, undefined);
+                    setSemesters(semesters.filter(s => s.id !== id));
                 }
             };
 
             const handleExtendDeadline = (semesterId, eraId, pieceId) => {
                 if(!confirm("這將會把此曲目的目標日期往後延一天，以減輕您每日的練習負擔。確定嗎？")) return;
-                const updated = semesters.map(sem => {
+                setSemesters(prev => prev.map(sem => {
                     if (sem.id !== semesterId) return sem;
                     return {
                         ...sem, eras: { ...sem.eras, [eraId]: sem.eras[eraId].map(p => {
@@ -584,9 +399,7 @@
                             return { ...p, targetDate: getLocalDateString(currentDate) };
                         })}
                     };
-                });
-                setSemesters(updated);
-                saveData(updated, undefined, undefined);
+                }));
             };
 
             const handleRandomScale = () => {
@@ -611,28 +424,22 @@
 
             const updateDailyLog = (field, value) => {
                 const today = getLocalDateString(new Date());
-                const updatedLogs = {
-                    ...dailyLogs,
-                    [today]: { ...dailyLogs[today], date: today, [field]: value }
-                };
-                setDailyLogs(updatedLogs);
-                saveData(undefined, updatedLogs, undefined);
+                setDailyLogs(prev => ({
+                    ...prev,
+                    [today]: { ...prev[today], date: today, [field]: value }
+                }));
             };
             
             const handleAddPiece = (semesterId, eraId, data) => {
-                const updated = semesters.map(s => 
+                setSemesters(semesters.map(s => 
                     s.id === semesterId ? {...s, eras: {...s.eras, [eraId]: [...s.eras[eraId], {...data, id: Date.now()}]}} : s
-                );
-                setSemesters(updated);
-                saveData(updated, undefined, undefined);
+                ));
             };
             
             const handleDeletePiece = (semesterId, eraId, pieceId) => {
-                 const updated = semesters.map(s => 
+                 setSemesters(semesters.map(s => 
                     s.id === semesterId ? {...s, eras: {...s.eras, [eraId]: s.eras[eraId].filter(x => x.id !== pieceId)}} : s
-                 );
-                 setSemesters(updated);
-                 saveData(updated, undefined, undefined);
+                 ));
             };
 
             const exportData = () => {
@@ -654,15 +461,9 @@
                 reader.onload = (e) => {
                     try {
                         const data = JSON.parse(e.target.result);
-                        if (data.semesters) {
-                            setSemesters(data.semesters);
-                            saveData(data.semesters, undefined, undefined);
-                        }
-                        if (data.dailyLogs) {
-                            setDailyLogs(data.dailyLogs);
-                            saveData(undefined, data.dailyLogs, undefined);
-                        }
-                        alert("資料還原成功並已上傳雲端！");
+                        if (data.semesters) setSemesters(data.semesters);
+                        if (data.dailyLogs) setDailyLogs(data.dailyLogs);
+                        alert("資料還原成功！");
                     } catch (err) { alert("檔案格式錯誤"); }
                 };
                 reader.readAsText(file);
@@ -810,13 +611,11 @@
                             <div className="flex items-center gap-3">
                                 <div className="w-10 h-10 ai-gradient rounded-xl flex items-center justify-center text-white shadow-lg relative">
                                     <Bot size={20} />
-                                    {user && <div className={`absolute -bottom-1 -right-1 w-3 h-3 border-2 border-white rounded-full ${customSyncId ? 'bg-purple-500' : 'bg-green-400'}`}></div>}
                                 </div>
                                 <div>
                                     <h1 className="text-lg font-bold text-slate-900 leading-tight">Piano Tracker</h1>
                                     <div className="flex items-center gap-1">
                                         <p className="text-[10px] font-bold text-indigo-600 tracking-wider uppercase bg-indigo-50 px-1 rounded">Pro AI</p>
-                                        {isSyncing && <Loader2 size={10} className="text-slate-400 animate-spin" />}
                                     </div>
                                 </div>
                             </div>
@@ -839,9 +638,8 @@
                                         <h2 className="text-2xl font-bold text-slate-800">早安，開始練習吧！</h2>
                                         <p className="text-slate-500 text-sm">{new Date().toLocaleDateString('zh-TW', {month:'long', day:'numeric', weekday:'long'})}</p>
                                     </div>
-                                    <div className={`px-3 py-1 rounded-full text-xs font-bold border flex items-center gap-1 ${customSyncId ? 'bg-purple-50 text-purple-600 border-purple-200' : 'bg-indigo-50 text-indigo-600 border-indigo-100'}`}>
-                                        {user ? <Cloud size={12}/> : <CloudOff size={12}/>}
-                                        {user ? (customSyncId ? `Sync: ${customSyncId}` : 'Auto Cloud') : 'Local Only'}
+                                    <div className="px-3 py-1 rounded-full text-xs font-bold border border-indigo-100 bg-indigo-50 text-indigo-600 flex items-center gap-1">
+                                        <CheckCircle size={12}/> AI Enabled
                                     </div>
                                 </div>
                                 
@@ -990,46 +788,6 @@
                         {activeTab === 'settings' && (
                             <div className="space-y-6">
                                 <h2 className="text-2xl font-bold text-slate-900">設定</h2>
-                                
-                                <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-                                    <div className={`p-4 border-b ${customSyncId ? 'bg-purple-50/50' : 'bg-emerald-50/50'}`}>
-                                        <h3 className={`font-bold text-sm flex items-center gap-2 ${customSyncId ? 'text-purple-900' : 'text-emerald-900'}`}>
-                                            {customSyncId ? <LinkIcon size={16}/> : <UserCircle size={16}/>}
-                                            {customSyncId ? '同步 ID 模式' : '自動匿名帳號'}
-                                        </h3>
-                                        <p className={`text-[10px] mt-1 ${customSyncId ? 'text-purple-600/70' : 'text-emerald-600/70'}`}>
-                                            {customSyncId ? '資料將與此 ID 同步，適合跨裝置使用。' : '資料僅存在此裝置，若清除快取將會遺失。'}
-                                        </p>
-                                    </div>
-                                    <div className="p-4">
-                                        <label className="block text-xs font-bold text-slate-500 mb-2">設定同步 ID (跨裝置同步)</label>
-                                        <div className="flex gap-2">
-                                            <input 
-                                                type="text" 
-                                                className="flex-1 bg-slate-50 border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                                placeholder="輸入自訂 ID (例如: my-piano-2024)..."
-                                                value={tempSyncId}
-                                                onChange={(e) => setTempSyncId(e.target.value)}
-                                            />
-                                            <button onClick={handleSaveSyncId} className="bg-purple-600 text-white px-4 py-2 rounded-xl text-sm font-bold hover:bg-purple-700 transition whitespace-nowrap">
-                                                {customSyncId ? '切換 / 更新' : '設定同步'}
-                                            </button>
-                                        </div>
-                                        {customSyncId && (
-                                            <div className="mt-2 text-xs text-purple-600 bg-purple-50 p-2 rounded-lg border border-purple-100 flex items-center gap-2">
-                                                <CheckCircle size={12}/> 目前使用 ID: <strong>{customSyncId}</strong>
-                                            </div>
-                                        )}
-                                        <div className="mt-4 pt-4 border-t border-slate-100 flex items-center gap-3">
-                                            <div className={`w-3 h-3 rounded-full ${user ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'}`}></div>
-                                            <div className="flex-1">
-                                                <div className="text-sm font-bold text-slate-700">{user ? 'Firebase 連線正常' : '尚未連線 / 離線模式'}</div>
-                                                <div className="text-[10px] text-slate-400 font-mono mt-0.5">Session UID: {user ? user.uid.slice(0,8)+'...' : '...'}</div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-
                                 <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
                                     <div className="p-4 border-b bg-indigo-50/50">
                                         <h3 className="font-bold text-indigo-900 text-sm flex items-center gap-2"><KeyRound size={16}/> API 設定</h3>
@@ -1051,8 +809,8 @@
 
                                 <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
                                     <div className="p-4 border-b bg-slate-50">
-                                        <h3 className="font-bold text-slate-800 text-sm">手動備份</h3>
-                                        <p className="text-[10px] text-slate-500 mt-1">建議定期下載 JSON 備份以防萬一。</p>
+                                        <h3 className="font-bold text-slate-800 text-sm">資料備份</h3>
+                                        <p className="text-[10px] text-slate-500 mt-1">建議定期備份，資料僅儲存於本機。</p>
                                     </div>
                                     <div className="divide-y">
                                         <button onClick={exportData} className="w-full flex items-center justify-between p-4 hover:bg-slate-50 transition text-left group">
